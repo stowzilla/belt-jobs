@@ -5,6 +5,7 @@
 ### Changed
 
 - Dependencies are ranges instead of exact pins, so apps on current Belt can install the gem: `belt >= 0.6, < 1`, `activejob ~> 8.1`, `aws-sdk-sqs ~> 1.119`, `aws-sdk-scheduler ~> 1.51` (was `belt = 0.4.7`, `activejob = 8.1.4`, and exact AWS SDK versions).
+- The README now states the requirements: belt 0.6 or later, and conveyor-belt provider 0.0.24 or later for SQS partial-batch failures and bounded worker concurrency.
 
 ### Fixed
 
