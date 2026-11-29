@@ -11,8 +11,16 @@ module Belt
       ENVIRONMENT = 'lambda/config/environment.rb'
       JOBS_MODULE_MARKER = /\n?# belt-jobs:module:begin\n.*?# belt-jobs:module:end\n?/m
       ENV_REFS_MARKER = /\s*# belt-jobs:env-refs:begin\n.*?# belt-jobs:env-refs:end/m
+      ENV_REFS_MERGE_MARKER = /\n[ \t]*# belt-jobs:env-refs-merge:begin\n.*?# belt-jobs:env-refs-merge:end/m
+      ENV_REFS = {
+        'belt_jobs_queue_url' => 'module.jobs.queue_url',
+        'belt_jobs_queue_arn' => 'module.jobs.queue_arn',
+        'belt_jobs_scheduler_role_arn' => 'module.jobs.scheduler_role_arn',
+        'belt_jobs_scheduler_dlq_arn' => 'module.jobs.scheduler_dlq_arn',
+        'belt_jobs_schedule_group' => 'module.jobs.schedule_group_name'
+      }.freeze
       SHARED_IAM_MARKER = /\s*# belt-jobs:shared-iam:begin\n.*?# belt-jobs:shared-iam:end/m
-      BOOT_MARKER = /\n# belt-jobs:boot:begin\n.*?# belt-jobs:boot:end\n?/m
+      BOOT_MARKER = /\n?\n# belt-jobs:boot:begin\n.*?# belt-jobs:boot:end\n?/m
 
       def self.description
         'Install Active Job on SQS + Lambda with delayed and recurring schedules'
@@ -106,54 +114,90 @@ module Belt
 
         content = File.read(APP_MODULE)
         original = content.dup
-        unless content.include?('# belt-jobs:module:begin')
-          block = <<~HCL
-            # belt-jobs:module:begin
-            module "jobs" {
-              source      = "../jobs"
-              app_name    = var.app_name
-              environment = var.environment
-              aws_region  = var.aws_region
-            }
-            # belt-jobs:module:end
+        wire_jobs_module(content)
+        wire_env_refs(content)
+        wire_shared_iam(content)
+        wire_shared_dir(content)
+        write_update(APP_MODULE, original, content)
+      end
 
-          HCL
-          content.sub!('resource "conveyor_belt" "main" {', "#{block}resource \"conveyor_belt\" \"main\" {")
+      def wire_jobs_module(content)
+        return if content.include?('# belt-jobs:module:begin')
+
+        block = <<~HCL
+          # belt-jobs:module:begin
+          module "jobs" {
+            source      = "../jobs"
+            app_name    = var.app_name
+            environment = var.environment
+            aws_region  = var.aws_region
+          }
+          # belt-jobs:module:end
+
+        HCL
+        anchor = 'resource "conveyor_belt" "main" {'
+        warn_unwired('the jobs module block') unless content.sub!(anchor, "#{block}#{anchor}")
+      end
+
+      # Two shapes are handled: the stock `lambda_env_refs = var.lambda_env_refs`
+      # is rewritten to a merge, and an app that already merges its own refs
+      # gets the jobs refs added at the top of its map.
+      def wire_env_refs(content)
+        return if content.include?('# belt-jobs:env-refs:begin') || content.include?('# belt-jobs:env-refs-merge:begin')
+
+        replaced = content.sub!(/^([ \t]*)lambda_env_refs[ \t]*=[ \t]*var\.lambda_env_refs[ \t]*$/) do
+          indent = Regexp.last_match(1)
+          lines = [
+            "#{indent}# belt-jobs:env-refs:begin",
+            "#{indent}lambda_env_refs = merge(var.lambda_env_refs, {",
+            *env_ref_lines("#{indent}  "),
+            "#{indent}})",
+            "#{indent}# belt-jobs:env-refs:end"
+          ]
+          lines.join("\n")
+        end
+        return if replaced
+
+        merged = content.sub!(/^([ \t]*)lambda_env_refs\s*=\s*merge\(\s*var\.lambda_env_refs\s*,\s*\{[ \t]*$/) do |line|
+          indent = "#{Regexp.last_match(1)}  "
+          [
+            line,
+            "#{indent}# belt-jobs:env-refs-merge:begin",
+            *env_ref_lines(indent),
+            "#{indent}# belt-jobs:env-refs-merge:end"
+          ].join("\n")
+        end
+        warn_unwired('lambda_env_refs (add the belt_jobs_* refs from module.jobs)') unless merged
+      end
+
+      def env_ref_lines(indent)
+        width = ENV_REFS.keys.map(&:length).max
+        ENV_REFS.map { |key, value| "#{indent}#{key.ljust(width)} = #{value}" }
+      end
+
+      def wire_shared_iam(content)
+        return if content.include?('# belt-jobs:shared-iam:begin')
+        if content.include?('shared_iam_policy_arns')
+          return warn_unwired('shared_iam_policy_arns (add module.jobs.producer_policy_arn)')
         end
 
-        unless content.include?('# belt-jobs:env-refs:begin')
-          content.sub!(/^(\s*)lambda_env_refs\s*=\s*var\.lambda_env_refs\s*$/) do
-            indent = Regexp.last_match(1)
-            <<~HCL.chomp
-              #{indent}# belt-jobs:env-refs:begin
-              #{indent}lambda_env_refs = merge(var.lambda_env_refs, {
-              #{indent}  belt_jobs_queue_url          = module.jobs.queue_url
-              #{indent}  belt_jobs_queue_arn          = module.jobs.queue_arn
-              #{indent}  belt_jobs_scheduler_role_arn = module.jobs.scheduler_role_arn
-              #{indent}  belt_jobs_scheduler_dlq_arn  = module.jobs.scheduler_dlq_arn
-              #{indent}  belt_jobs_schedule_group     = module.jobs.schedule_group_name
-              #{indent}})
-              #{indent}# belt-jobs:env-refs:end
-            HCL
-          end
-        end
+        injected = content.sub!(/\n}\s*\z/, <<~HCL)
 
-        unless content.include?('shared_iam_policy_arns')
-          content.sub!(/\n}\s*\z/, <<~HCL)
+            # belt-jobs:shared-iam:begin
+            shared_iam_policy_arns = [module.jobs.producer_policy_arn]
+            # belt-jobs:shared-iam:end
+          }
+        HCL
+        warn_unwired('shared_iam_policy_arns (add module.jobs.producer_policy_arn)') unless injected
+      end
 
-              # belt-jobs:shared-iam:begin
-              shared_iam_policy_arns = [module.jobs.producer_policy_arn]
-              # belt-jobs:shared-iam:end
-            }
-          HCL
-        end
-
-        content.sub!(/lambda_shared_dirs\s*=\s*\[([^\]]*)\]/) do |match|
+      def wire_shared_dir(content)
+        found = content.sub!(/lambda_shared_dirs\s*=\s*\[([^\]]*)\]/) do |match|
           next match if match.include?('"jobs"')
 
           "#{match.sub(/\]\z/, ', "jobs"]')} # belt-jobs:shared-dir"
         end
-        write_update(APP_MODULE, original, content)
+        warn_unwired('lambda_shared_dirs (add "jobs")') unless found
       end
 
       def wire_environment
@@ -183,6 +227,7 @@ module Belt
         original = content.dup
         content.gsub!(JOBS_MODULE_MARKER, '')
         content.gsub!(ENV_REFS_MARKER, "\n  lambda_env_refs = var.lambda_env_refs")
+        content.gsub!(ENV_REFS_MERGE_MARKER, '')
         content.gsub!(SHARED_IAM_MARKER, '')
         content.gsub!(/,\s*"jobs"\]\s*# belt-jobs:shared-dir/, ']')
         write_update(APP_MODULE, original, content)
@@ -218,6 +263,10 @@ module Belt
 
       def warn_missing(path)
         puts "  warn    #{path} not found; wire the jobs module manually"
+      end
+
+      def warn_unwired(what)
+        puts "  warn    #{APP_MODULE}: could not wire #{what}; do it by hand"
       end
     end
   end

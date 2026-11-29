@@ -6,8 +6,10 @@ Active Job for Belt applications on AWS Lambda: SQS-backed execution, delayed jo
 
 ```ruby
 # Gemfile
-gem "belt-jobs", "0.0.1"
+gem "belt-jobs", "~> 0.0.2"
 ```
+
+Requires belt 0.6 or later and the conveyor-belt Terraform provider 0.0.24 or later. Older providers ignore the worker's `report_batch_item_failures`, `maximum_concurrency`, and `maximum_batching_window_in_seconds` trigger settings, so failed jobs are dropped instead of retried. If an environment already has a `.terraform.lock.hcl`, run `terraform init -upgrade` there once to move to the new provider.
 
 ```sh
 bundle install

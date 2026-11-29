@@ -23,8 +23,8 @@ Gem::Specification.new do |spec|
   spec.files = Dir['lib/**/*', 'LICENSE', 'README.md', 'CHANGELOG.md', 'AGENTS.md']
   spec.require_paths = ['lib']
 
-  spec.add_dependency 'activejob', '= 8.1.4'
-  spec.add_dependency 'aws-sdk-scheduler', '= 1.51.0'
-  spec.add_dependency 'aws-sdk-sqs', '= 1.119.0'
-  spec.add_dependency 'belt', '= 0.4.7'
+  spec.add_dependency 'activejob', '~> 8.1'
+  spec.add_dependency 'aws-sdk-scheduler', '~> 1.51'
+  spec.add_dependency 'aws-sdk-sqs', '~> 1.119'
+  spec.add_dependency 'belt', '>= 0.6', '< 1'
 end
